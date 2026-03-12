@@ -199,7 +199,6 @@ def generate_dfu_zip(build_dir):
     --bin-files "app_update.bin"\
     --output dfu_application.zip\
     --name nrf_appl\
-    --meta-info-file {build_dir}/mcuboot/zephyr/zephyr.meta\
     load_address={loadaddr}\
     version_MCUBOOT={image_version}\
     type=application\
