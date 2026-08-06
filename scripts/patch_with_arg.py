@@ -5,6 +5,9 @@ from sys import exit
 from pathlib import Path
 import detools
 import argparse
+import re
+
+from regex import match
 
 FILE_PATH = Path(__file__).resolve().parent
 paths = (FILE_PATH / "../binaries/signed_images").resolve()
@@ -30,6 +33,7 @@ def create_patch_file(path):
     global source_path
     global source_version
     global target_version
+    global target_path
     source_count = 0
     target_count = 0.
     target_patch = ''
@@ -134,7 +138,7 @@ def awklike(field_str, filename):
     return ret
 
 
-def sign_patch_file_by_config(build_dir):
+def sign_patch_file_by_config(build_dir, app_name):
     global patch_path
     global image_version
 
@@ -159,46 +163,76 @@ def sign_patch_file_by_config(build_dir):
         mcuboot_key = ZEPHYR_BASE + '/../bootloader/mcuboot/' + mcuboot_key
 
     image_version = awklike('CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION=',
-                            build_dir + '/nrf_desktop/zephyr/.config')
+                            build_dir + f'/{app_name}/zephyr/.config')
     fw_info_offset = awklike('CONFIG_PM_PARTITION_SIZE_MCUBOOT_PAD=', build_dir +
                              '/mcuboot/zephyr/.config')
-    pm_mcuboot_primary_size = int(awklike('PM_MCUBOOT_PRIMARY_APP_SIZE=', build_dir +
-                                            '/pm.config'), 16)
+    # pm_mcuboot_primary_size = int(awklike('PM_MCUBOOT_PRIMARY_APP_SIZE=', build_dir +
+    #                                         '/pm.config'), 16)
+
+    dts_file = Path(build_dir + f'/{app_name}/zephyr/zephyr.dts')
+    with open(dts_file, encoding='utf8') as f:
+        dts = f.read()
+
+    match = re.search(
+        r"slot0_partition:\s*partition@[^{]+\{.*?"
+        r"reg\s*=\s*<\s*(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s*>;",
+        dts,
+        re.DOTALL,
+    )
+    if match is None:
+        raise ValueError("reg slot0_partition not found")
+
+    rom_fixed = int(match.group(1), 16)
+    pm_mcuboot_primary_size = int(match.group(2), 16)
+
+    print(f"fix_rom = 0x{rom_fixed:X}")        # 0x11000
+    print(f"pm_mcuboot_primary_size = 0x{pm_mcuboot_primary_size:X}")  # 0xAE000
 
     # patch_path = patch_path.replace("patch_from", "signed_patch_from")
     # print ('patch_path: ' + patch_path)
     # Generate net_core_app_update.bin
     os_cmd = f'{sys.executable} {ZEPHYR_BASE}/../bootloader/mcuboot/scripts/imgtool.py sign --key\
-    {mcuboot_key} --pure --header-size {fw_info_offset} --align 4 --version {image_version}\
+    {mcuboot_key} --pure --header-size {fw_info_offset} --align 16 --version {image_version}\
+    --rom-fixed {rom_fixed}\
     --pad-header --slot-size {pm_mcuboot_primary_size}  {patch_path}  ' + patch_path.replace("patch_from", "signed_patch_from")
+    print("os_cmd: " + os_cmd)
     ret_val = os.system(os_cmd)
     if ret_val:
         raise Exception('python error: ' + str(ret_val))
 
-def generate_dfu_zip(build_dir):
+def generate_dfu_zip(build_dir, app_name):
 
     global patch_path
     global image_version
 
     copyfile(patch_path.replace("patch_from", "signed_patch_from"), "app_update.bin")
 
-    board = awklike('CONFIG_BOARD=', build_dir + '/nrf_desktop/zephyr/.config')
-    soc = awklike('CONFIG_SOC=', build_dir + '/nrf_desktop/zephyr/.config')
-    loadaddr = awklike('PM_APP_ADDRESS=', build_dir + '/pm.config')
-# /generate_zip.py --bin-files
-# C:/ncs/v2.6.99-cs1_gazell/nrf/applications/nrf_desktop/build_54l/zephyr/app_update.bin
-# --output C:/ncs/v2.6.99-cs1_gazell/nrf/applications/nrf_desktop/build_54l/zephyr/dfu_application.zip
-# --name nrf_desktop
-# --meta-info-file C:/ncs/v2.6.99-cs1_gazell/nrf/applications/nrf_desktop/build_54l/zephyr/zephyr.meta
-# load_address=0xc800
-# version_MCUBOOT=2.0.0+0
-# type=application
-# board=nrf54l15pdk_nrf54l15_cpuapp
-# soc=nrf54l15_cpuapp"
+    board = awklike('CONFIG_BOARD=', build_dir + f'/{app_name}/zephyr/.config')
+    soc = awklike('CONFIG_SOC=', build_dir + f'/{app_name}/zephyr/.config')
+    dts_file = Path(build_dir + f'/{app_name}/zephyr/zephyr.dts')
+    with open(dts_file, encoding='utf8') as f:
+        dts = f.read()
+
+    match = re.search(
+        r"slot0_partition:\s*partition@[^{]+\{.*?"
+        r"reg\s*=\s*<\s*(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s*>;",
+        dts,
+        re.DOTALL,
+    )
+    if match is None:
+        raise ValueError("reg slot0_partition not found")
+
+    loadaddr = int(match.group(1), 16)
+# generate_zip.py --bin-files C:/ncs/v3.4.0/nrf/samples/dfu/smp_svr/build/smp_svr/zephyr/zephyr.signed.bin 
+# --zip-names smp_svr.signed.bin --output C:/ncs/v3.4.0/nrf/samples/dfu/smp_svr/build/dfu_application.zip 
+# --name smp_svr --format-version 1 smp_svr.signed.binload_address=0x11000 smp_svr.signed.binimage_index=0 
+# smp_svr.signed.binslot_index_primary=1 smp_svr.signed.binslot_index_secondary=2 
+# smp_svr.signed.binversion_MCUBOOT=2.0.0+0 type=application board=nrf54l15dk soc=nrf54l15"
     os_cmd = f'{sys.executable} {ZEPHYR_BASE}/../nrf/scripts/bootloader/generate_zip.py\
     --bin-files "app_update.bin"\
+    --zip-names "app_update.bin"\
     --output dfu_application.zip\
-    --name nrf_appl\
+    --name {app_name}\
     load_address={loadaddr}\
     version_MCUBOOT={image_version}\
     type=application\
@@ -227,13 +261,20 @@ if __name__ == "__main__":
         type=str,
         help="Assign original build folder to retrieve configs",
     )
+    parser.add_argument(
+        "-a",
+        "--app-name",
+        type=str,
+        help="Assign application name to generate dfu zip file",
+    )
+
     options = parser.parse_args(args=sys.argv[1:])
 
     create_patch_file(paths)
     if (options.build_dir == None):
         sign_patch_file(FILE_PATH/"signature.txt")
     else:
-        sign_patch_file_by_config(options.build_dir)
+        sign_patch_file_by_config(options.build_dir, options.app_name)
 
-    generate_dfu_zip(options.build_dir)
+    generate_dfu_zip(options.build_dir, options.app_name)
     input("Press any key to continue . . .")
