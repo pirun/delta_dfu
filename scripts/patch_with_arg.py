@@ -138,7 +138,7 @@ def awklike(field_str, filename):
     return ret
 
 
-def sign_patch_file_by_config(build_dir, app_name):
+def sign_patch_file_by_config(build_dir, app_name, partition_manager):
     global patch_path
     global image_version
 
@@ -166,26 +166,28 @@ def sign_patch_file_by_config(build_dir, app_name):
                             build_dir + f'/{app_name}/zephyr/.config')
     fw_info_offset = awklike('CONFIG_PM_PARTITION_SIZE_MCUBOOT_PAD=', build_dir +
                              '/mcuboot/zephyr/.config')
-    # pm_mcuboot_primary_size = int(awklike('PM_MCUBOOT_PRIMARY_APP_SIZE=', build_dir +
-    #                                         '/pm.config'), 16)
+    if (partition_manager):
+        pm_mcuboot_primary_size = int(awklike('PM_MCUBOOT_PRIMARY_APP_SIZE=', build_dir +
+                                             '/pm.config'), 16)
+        rom_fixed = ""
+    else:
+        dts_file = Path(build_dir + f'/{app_name}/zephyr/zephyr.dts')
+        with open(dts_file, encoding='utf8') as f:
+            dts = f.read()
 
-    dts_file = Path(build_dir + f'/{app_name}/zephyr/zephyr.dts')
-    with open(dts_file, encoding='utf8') as f:
-        dts = f.read()
+        match = re.search(
+            r"slot0_partition:\s*partition@[^{]+\{.*?"
+            r"reg\s*=\s*<\s*(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s*>;",
+            dts,
+            re.DOTALL,
+        )
+        if match is None:
+            raise ValueError("reg slot0_partition not found")
+        rom_fixed_temp = int(match.group(1), 16)
+        rom_fixed = f'--rom-fixed {rom_fixed_temp}'
+        pm_mcuboot_primary_size = int(match.group(2), 16)
 
-    match = re.search(
-        r"slot0_partition:\s*partition@[^{]+\{.*?"
-        r"reg\s*=\s*<\s*(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s*>;",
-        dts,
-        re.DOTALL,
-    )
-    if match is None:
-        raise ValueError("reg slot0_partition not found")
-
-    rom_fixed = int(match.group(1), 16)
-    pm_mcuboot_primary_size = int(match.group(2), 16)
-
-    print(f"fix_rom = 0x{rom_fixed:X}")        # 0x11000
+    print(f"fix_rom = {rom_fixed}")        # 0x11000
     print(f"pm_mcuboot_primary_size = 0x{pm_mcuboot_primary_size:X}")  # 0xAE000
 
     # patch_path = patch_path.replace("patch_from", "signed_patch_from")
@@ -193,14 +195,14 @@ def sign_patch_file_by_config(build_dir, app_name):
     # Generate net_core_app_update.bin
     os_cmd = f'{sys.executable} {ZEPHYR_BASE}/../bootloader/mcuboot/scripts/imgtool.py sign --key\
     {mcuboot_key} --pure --header-size {fw_info_offset} --align 16 --version {image_version}\
-    --rom-fixed {rom_fixed}\
+    {rom_fixed}\
     --pad-header --slot-size {pm_mcuboot_primary_size}  {patch_path}  ' + patch_path.replace("patch_from", "signed_patch_from")
     print("os_cmd: " + os_cmd)
     ret_val = os.system(os_cmd)
     if ret_val:
         raise Exception('python error: ' + str(ret_val))
 
-def generate_dfu_zip(build_dir, app_name):
+def generate_dfu_zip(build_dir, app_name, partition_manager):
 
     global patch_path
     global image_version
@@ -209,20 +211,23 @@ def generate_dfu_zip(build_dir, app_name):
 
     board = awklike('CONFIG_BOARD=', build_dir + f'/{app_name}/zephyr/.config')
     soc = awklike('CONFIG_SOC=', build_dir + f'/{app_name}/zephyr/.config')
-    dts_file = Path(build_dir + f'/{app_name}/zephyr/zephyr.dts')
-    with open(dts_file, encoding='utf8') as f:
-        dts = f.read()
+    if (partition_manager):
+        loadaddr = awklike('PM_APP_ADDRESS=', build_dir + '/pm.config')
+    else:
+        dts_file = Path(build_dir + f'/{app_name}/zephyr/zephyr.dts')
+        with open(dts_file, encoding='utf8') as f:
+            dts = f.read()
 
-    match = re.search(
-        r"slot0_partition:\s*partition@[^{]+\{.*?"
-        r"reg\s*=\s*<\s*(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s*>;",
-        dts,
-        re.DOTALL,
-    )
-    if match is None:
-        raise ValueError("reg slot0_partition not found")
+        match = re.search(
+            r"slot0_partition:\s*partition@[^{]+\{.*?"
+            r"reg\s*=\s*<\s*(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s*>;",
+            dts,
+            re.DOTALL,
+        )
+        if match is None:
+            raise ValueError("reg slot0_partition not found")
 
-    loadaddr = int(match.group(1), 16)
+        loadaddr = int(match.group(1), 16)
 # generate_zip.py --bin-files C:/ncs/v3.4.0/nrf/samples/dfu/smp_svr/build/smp_svr/zephyr/zephyr.signed.bin 
 # --zip-names smp_svr.signed.bin --output C:/ncs/v3.4.0/nrf/samples/dfu/smp_svr/build/dfu_application.zip 
 # --name smp_svr --format-version 1 smp_svr.signed.binload_address=0x11000 smp_svr.signed.binimage_index=0 
@@ -267,6 +272,12 @@ if __name__ == "__main__":
         type=str,
         help="Assign application name to generate dfu zip file",
     )
+    parser.add_argument(
+        "-p",
+        "--partition-manager",
+        action="store_true",
+        help="Assign partition manager build folder to retrieve configs",
+    )
 
     options = parser.parse_args(args=sys.argv[1:])
 
@@ -274,7 +285,7 @@ if __name__ == "__main__":
     if (options.build_dir == None):
         sign_patch_file(FILE_PATH/"signature.txt")
     else:
-        sign_patch_file_by_config(options.build_dir, options.app_name)
+        sign_patch_file_by_config(options.build_dir, options.app_name, options.partition_manager)
 
-    generate_dfu_zip(options.build_dir, options.app_name)
+    generate_dfu_zip(options.build_dir, options.app_name, options.partition_manager)
     input("Press any key to continue . . .")
